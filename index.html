@@ -68,6 +68,8 @@ nav button.on{color:var(--acc2);font-weight:700}
 footer{text-align:center;color:var(--mut);font-size:12px;padding:16px}
 .toast{position:fixed;bottom:104px;left:50%;transform:translateX(-50%);background:var(--acc2);color:#0e0f1e;font-weight:700;font-size:13px;padding:9px 18px;border-radius:999px;opacity:0;transition:.3s;z-index:20;pointer-events:none}
 .toast.on{opacity:1}
+.recrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.recrow .stat{font-size:12px;color:var(--mut)}
 </style>
 </head>
 <body>
@@ -94,6 +96,12 @@ footer{text-align:center;color:var(--mut);font-size:12px;padding:16px}
 <input id="fCustom" type="text" style="display:none">
 <div id="cardRows"></div>
 <div style="display:flex;gap:8px"><button class="btn sm" id="btnAddCard"></button></div>
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:14px">
+<button class="btn sm" id="btnBook">📤 <span id="bookLbl"></span></button>
+<select id="bookSplit" style="width:auto;min-width:140px;margin-bottom:0"><option value="para"></option><option value="60"></option><option value="120"></option></select>
+</div>
+<div class="pill" id="bookNote" style="display:none"></div>
+<input type="file" id="bookFile" accept=".txt,.pdf,text/plain,application/pdf" style="display:none">
 <label class="f" id="lbPaste"></label>
 <textarea id="pasteBox" dir="auto"></textarea>
 <button class="btn sm" id="btnImportTxt"></button>
@@ -116,6 +124,12 @@ footer{text-align:center;color:var(--mut);font-size:12px;padding:16px}
 <div class="rvbtns">
 <button class="btn g" id="btnAgain"></button>
 <button class="btn p" id="btnKnow"></button>
+</div>
+<div class="recrow" id="recRow">
+<button class="btn sm" id="btnRec">🎤 <span id="recLbl"></span></button>
+<button class="btn sm" id="btnPlayNew" style="display:none">▶ <span id="plNewLbl"></span></button>
+<button class="btn sm p" id="btnRecSave" style="display:none">💾 <span id="svLbl"></span></button>
+<button class="btn sm" id="btnPlaySaved" style="display:none">⭐ <span id="plSvLbl"></span></button>
 </div>
 </div>
 <div id="rvEnd" style="display:none" class="endcard">
@@ -230,6 +244,41 @@ $('btnExport').onclick=()=>{const b=new Blob([JSON.stringify(S,null,2)],{type:'a
 $('btnImport').onclick=()=>$('importFile').click();
 $('importFile').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(d&&Array.isArray(d.lessons)){S.lessons=d.lessons;S.log=d.log||{};save();toast(t('saved'));renderAll()}else toast('✕')}catch(x){toast('✕')}};r.readAsText(f)};
 $('btnReset').onclick=()=>{if(confirm(t('confirmReset'))){S={lang:S.lang,lessons:[],log:{}};save();renderAll()}};
+renderAll();
+/* ==== v2: voice recording + book import ==== */
+Object.assign(I18N.ar,{recStart:'سجل',recStop:'أوقف',recSave:'احفظ على البطاقة',recSaved:'تسجيلك محفوظ على البطاقة ✓',recErr:'الميكروفون ما خدمش، اقبل الإذن',playSv:'المسجل المحفوظ',bookLbl:'استيراد كتاب (txt / pdf)',splitPara:'تقسيم بالفقرة',split60:'كل 60 كلمة',split120:'كل 120 كلمة',bookNote:'سيضاف N مقطع من الكتاب عند الحفظ',pdfErr:'ما قدرتش نقرا الملف، جرب txt'});
+Object.assign(I18N.en,{recStart:'Record',recStop:'Stop',recSave:'Save on card',recSaved:'Your recital is saved on the card ✓',recErr:'Mic not available, allow the permission',playSv:'Saved recital',bookLbl:'Import a book (txt / pdf)',splitPara:'Split by paragraph',split60:'Every 60 words',split120:'Every 120 words',bookNote:'N segments from the book will be added on save',pdfErr:'Could not read the file, try txt'});
+Object.assign(I18N.fr,{recStart:'Enregistrer',recStop:'Arrêter',recSave:'Garder sur la carte',recSaved:'Ta récitation est gardée ✓',recErr:'Micro indisponible, autorise l\'accès',playSv:'Récitation gardée',bookLbl:'Importer un livre (txt / pdf)',splitPara:'Par paragraphe',split60:'Tous les 60 mots',split120:'Tous les 120 mots',bookNote:'N segments du livre seront ajoutés',pdfErr:'Fichier illisible, essaie txt'});
+function idbOpen(){return new Promise((res,rej)=>{const r=indexedDB.open('rajii_maai_recs',1);r.onupgradeneeded=e=>e.target.result.createObjectStore('recs');r.onsuccess=e=>res(e.target.result);r.onerror=()=>rej(r.error)})}
+async function recPut(k,blob){const db=await idbOpen();return new Promise((res,rej)=>{const tx=db.transaction('recs','readwrite');tx.objectStore('recs').put(blob,k);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)})}
+async function recGet(k){const db=await idbOpen();return new Promise(res=>{const tx=db.transaction('recs','readonly');const rq=tx.objectStore('recs').get(k);rq.onsuccess=()=>res(rq.result||null);rq.onerror=()=>res(null)})}
+function ensureIds(){let ch=false;S.lessons.forEach(L=>L.cards.forEach(c=>{if(!c.id){c.id='C'+Math.random().toString(36).slice(2,9);ch=true}}));if(ch)save()}
+ensureIds();
+let mediaRec=null,chunks=[],recBlob=null,savedBlob=null,curKey='',recUrl=null,recording=false;
+function recLbls(){$('recLbl').textContent=t('recStart');$('plNewLbl').textContent=t('recPlay');$('svLbl').textContent=t('recSave');$('plSvLbl').textContent=t('playSv')}
+async function startRec(){try{const st=await navigator.mediaDevices.getUserMedia({audio:true});mediaRec=new MediaRecorder(st);chunks=[];mediaRec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};mediaRec.onstop=()=>{st.getTracks().forEach(x=>x.stop());recBlob=new Blob(chunks,{type:mediaRec.mimeType||'audio/webm'});recording=false;$('btnRec').innerHTML='🎤 '+t('recStart');$('btnPlayNew').style.display='inline-block';$('btnRecSave').style.display='inline-block'};mediaRec.start();recording=true;$('btnRec').innerHTML='⏹ '+t('recStop')}catch(e){toast(t('recErr'))}}
+$('btnRec').onclick=()=>{if(recording){try{mediaRec.stop()}catch(e){}}else startRec()};
+$('btnPlayNew').onclick=()=>{if(!recBlob)return;if(recUrl)URL.revokeObjectURL(recUrl);recUrl=URL.createObjectURL(recBlob);new Audio(recUrl).play()};
+$('btnPlaySaved').onclick=()=>{if(!savedBlob)return;new Audio(URL.createObjectURL(savedBlob)).play()};
+$('btnRecSave').onclick=async()=>{if(!recBlob||!curKey)return;await recPut(curKey,recBlob);savedBlob=recBlob;$('btnPlaySaved').style.display='inline-block';toast(t('recSaved'))};
+function resetRec(it){curKey=it.L.id+':'+it.c.id;recBlob=null;chunks=[];recording=false;if(recUrl){URL.revokeObjectURL(recUrl);recUrl=null}$('btnPlayNew').style.display='none';$('btnRecSave').style.display='none';$('btnRec').innerHTML='🎤 '+t('recStart');recGet(curKey).then(b=>{if(b){savedBlob=b;$('btnPlaySaved').style.display='inline-block'}else{savedBlob=null;$('btnPlaySaved').style.display='none'}})}
+nextCard=function(){if(qi>=queue.length){endReview();return}const it=queue[qi];flipped=false;const card=$('qCard');card.classList.remove('flip');$('rvTitle').textContent=it.L.title;$('rvPos').textContent=(qi+1)+'/'+queue.length;$('rvBar').style.width=Math.round(qi/queue.length*100)+'%';$('rvQ').textContent=it.c.q;$('rvA').textContent=it.c.a;$('rvHint').textContent=t('tapToFlip');$('rvHint').style.display='block';resetRec(it)};
+let pendingSegs=[];
+function bookNote(){$('bookNote').style.display=pendingSegs.length?'block':'none';if(pendingSegs.length)$('bookNote').textContent=t('bookNote').replace('N',pendingSegs.length)}
+async function parsePdf(f){if(!window.pdfjsLib){await new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';s.onload=res;s.onerror=rej;document.head.appendChild(s)});try{window.pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'}catch(e){}}const buf=await f.arrayBuffer();const doc=await pdfjsLib.getDocument({data:buf}).promise;let txt='';const max=Math.min(doc.numPages,200);for(let i=1;i<=max;i++){const pg=await doc.getPage(i);const tc=await pg.getTextContent();txt+='\n\n'+tc.items.map(x=>x.str).join(' ')}return txt}
+function splitText(txt,mode){let segs=[];if(mode==='para'){segs=txt.split(/\n\s*\n|\r\n\s*\r\n/).map(s=>s.trim()).filter(Boolean)}else{const n=parseInt(mode,10)||60;const w=txt.split(/\s+/).filter(Boolean);for(let i=0;i<w.length;i+=n)segs.push(w.slice(i,i+n).join(' '))}const out=[];segs.forEach(s=>{if(out.length&&out[out.length-1].length+s.length<420){out[out.length-1]+='\n'+s}else{out.push(s)}});return out.slice(0,300)}
+$('btnBook').onclick=()=>$('bookFile').click();
+$('bookFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{let txt='';const nm=f.name.toLowerCase();if(nm.endsWith('.pdf')){txt=await parsePdf(f)}else{txt=await f.text()}if(!txt.trim()){toast(t('pdfErr'));e.target.value='';return}pendingSegs=splitText(txt,$('bookSplit').value);if(!pendingSegs.length){toast(t('pdfErr'));e.target.value='';return}if(!$('fTitle').value.trim())$('fTitle').value=f.name.replace(/\.(txt|pdf)$/i,'');bookNote();toast(pendingSegs.length+' ✓')}catch(err){toast(t('pdfErr'))}e.target.value=''};
+$('btnSaveLesson').onclick=saveLesson2;
+function saveLesson2(){const title=$('fTitle').value.trim();if(!title){toast(t('needTitle'));return}let cards=collectCards();const pt=$('pasteBox').value.trim();if(pt){pt.split('\n').forEach(ln=>{const i=ln.indexOf('|');if(i>0){const q=ln.slice(0,i).trim(),a=ln.slice(i+1).trim();if(q&&a)cards.push({q:q,a:a,box:0,id:'C'+Math.random().toString(36).slice(2,9)})}})}
+if(pendingSegs.length){pendingSegs.forEach(sg=>{const ws=sg.split(/\s+/).slice(0,6).join(' ');cards.push({q:ws+' …',a:sg,box:0,id:'C'+Math.random().toString(36).slice(2,9)})});pendingSegs=[];bookNote()}
+if(!cards.length){toast(t('needCard'));return}
+cards.forEach(c=>{if(!c.id)c.id='C'+Math.random().toString(36).slice(2,9)});
+const subj=$('fSubject').value,subName=$('fCustom').value.trim();
+if(editId){const L=S.lessons.find(x=>x.id===editId);L.title=title;L.subject=subj;L.subjectName=subName;cards.forEach((c,i)=>{if(L.cards[i]){c.box=L.cards[i].box;c.id=L.cards[i].id}});L.cards=cards}else{S.lessons.push({id:'L'+Date.now(),title:title,subject:subj,subjectName:subName,cards:cards})}
+save();toast(t('saved'));editId=null;pendingSegs=[];bookNote();renderHome();showTab('home')}
+const _renderAll=renderAll;
+renderAll=function(){_renderAll();recLbls();$('bookLbl').textContent=t('bookLbl');$('bookSplit').options[0].text=t('splitPara');$('bookSplit').options[1].text=t('split60');$('bookSplit').options[2].text=t('split120')};
 renderAll();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
 </script>
